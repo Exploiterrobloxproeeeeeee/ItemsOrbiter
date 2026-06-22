@@ -1,0 +1,439 @@
+-- Bypassing GetService to avoid framework errors
+local Players = game.Players or game:GetService("Players")
+local RunService = game.RunService or game:GetService("RunService")
+local UserInputService = game.UserInputService or game:GetService("UserInputService")
+local Workspace = game.Workspace
+local SoundService = game:GetService("SoundService")
+
+local player = Players.LocalPlayer
+local playerGui = player:WaitForChild("PlayerGui")
+
+--------------------------------------------------------------------
+-- 1. DYNAMICALLY CREATE THE SCREEN GUI, BUTTONS, AND SLIDERS
+--------------------------------------------------------------------
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = "OrbitControlGui"
+screenGui.ResetOnSpawn = false
+screenGui.Parent = playerGui
+
+-- Layout calculations to fit 5 buttons perfectly across the bottom row
+local buttonWidth = 75
+local buttonSpacing = 10
+local totalButtonsWidth = (buttonWidth * 5) + (buttonSpacing * 4)
+local startX = -totalButtonsWidth / 2
+
+local function createButton(name, text, color, offsetIndex)
+	local btn = Instance.new("TextButton")
+	btn.Name = name
+	btn.Size = UDim2.new(0, buttonWidth, 0, 50)
+	btn.Position = UDim2.new(0.5, startX + (offsetIndex * (buttonWidth + buttonSpacing)), 0.85, 0)
+	btn.BackgroundColor3 = color
+	btn.TextColor3 = Color3.fromRGB(255, 255, 255)
+	btn.Font = Enum.Font.SourceSansBold
+	btn.TextSize = 12
+	btn.TextWrapped = true
+	btn.Text = text
+	btn.Parent = screenGui
+
+	local corner = Instance.new("UICorner")
+	corner.CornerRadius = UDim.new(0, 6)
+	corner.Parent = btn
+	return btn
+end
+
+local orbitButton = createButton("OrbitButton", "ORBIT: OFF", Color3.fromRGB(0, 170, 255), 0)
+local glitchButton = createButton("GlitchButton", "GLITCH: OFF", Color3.fromRGB(150, 0, 200), 1)
+local frontCircleButton = createButton("FrontCircleButton", "FRONT: OFF", Color3.fromRGB(0, 180, 130), 2)
+local visualizerButton = createButton("VisualizerButton", "VISUAL: OFF", Color3.fromRGB(230, 130, 0), 3)
+local launchButton = createButton("LaunchButton", "LAUNCH", Color3.fromRGB(120, 50, 50), 4)
+launchButton.TextColor3 = Color3.fromRGB(180, 180, 180)
+
+-- Helper function to build a complete Slider Component
+local function createSlider(name, position, textLabel, minVal, maxVal, defaultVal)
+	local container = Instance.new("Frame")
+	container.Name = name .. "Container"
+	container.Size = UDim2.new(0, 415, 0, 40)
+	container.Position = position
+	container.BackgroundTransparency = 1
+	container.Parent = screenGui
+
+	local label = Instance.new("TextLabel")
+	label.Size = UDim2.new(1, 0, 0, 18)
+	label.BackgroundTransparency = 1
+	label.TextColor3 = Color3.fromRGB(255, 255, 255)
+	label.Font = Enum.Font.SourceSansBold
+	label.TextSize = 14
+	label.TextXAlignment = Enum.TextXAlignment.Left
+	label.Text = textLabel .. ": " .. tostring(defaultVal)
+	label.Parent = container
+
+	local track = Instance.new("Frame")
+	track.Size = UDim2.new(1, 0, 0, 6)
+	track.Position = UDim2.new(0, 0, 0, 22)
+	track.BackgroundColor3 = Color3.fromRGB(60, 60, 60)
+	track.BorderSizePixel = 0
+	track.Parent = container
+	
+	local trackCorner = Instance.new("UICorner")
+	trackCorner.CornerRadius = UDim.new(0, 3)
+	trackCorner.Parent = track
+
+	local knob = Instance.new("TextButton")
+	knob.Name = "Knob"
+	knob.Size = UDim2.new(0, 14, 0, 14)
+	knob.AnchorPoint = Vector2.new(0.5, 0.5)
+	knob.Position = UDim2.new((defaultVal - minVal) / (maxVal - minVal), 0, 0.5, 0)
+	knob.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+	knob.Text = ""
+	knob.Parent = track
+
+	local knobCorner = Instance.new("UICorner")
+	knobCorner.CornerRadius = UDim.new(1, 0)
+	knobCorner.Parent = knob
+
+	local currentValue = defaultVal
+	local isDragging = false
+
+	local function updateSlider(inputObject)
+		local percentage = math.clamp((inputObject.Position.X - track.AbsolutePosition.X) / track.AbsoluteSize.X, 0, 1)
+		knob.Position = UDim2.new(percentage, 0, 0.5, 0)
+		currentValue = math.round((minVal + (percentage * (maxVal - minVal))) * 10) / 10
+		label.Text = textLabel .. ": " .. tostring(currentValue)
+	end
+
+	knob.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			isDragging = true
+		end
+	end)
+
+	UserInputService.InputEnded:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			isDragging = false
+		end
+	end)
+
+	UserInputService.InputChanged:Connect(function(input)
+		if isDragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+			updateSlider(input)
+		end
+	end)
+
+	return function() return currentValue end
+end
+
+-- Stacked sliders smoothly above the action buttons
+local getLiveSpeed = createSlider("SpeedSlider", UDim2.new(0.5, -207, 0.85, -230), "ORBIT / CIRCLE SPEED", 0.5, 10, 2.5)
+local getLiveRadius = createSlider("RadiusSlider", UDim2.new(0.5, -207, 0.85, -180), "ORBIT RADIUS / SPREAD", 1, 30, 4)
+local getLiveRotSpeed = createSlider("RotationSlider", UDim2.new(0.5, -207, 0.85, -130), "RANDOM TUMBLE SPEED", 0, 30, 10)
+local getLiveGlitchJump = createSlider("GlitchJumpSlider", UDim2.new(0.5, -207, 0.85, -80), "GLITCH JUMP INTENSITY", 1, 25, 10)
+local getLiveGlitchRot = createSlider("GlitchRotSlider", UDim2.new(0.5, -207, 0.85, -30), "GLITCH ROT INTENSITY", 1, 15, 5)
+
+--------------------------------------------------------------------
+-- 2. MAIN LOGIC CORE (ORBIT, GLITCH, FRONTCIRCLE & VISUALIZER)
+--------------------------------------------------------------------
+local LAUNCH_SPEED = 180      
+
+local orbitingObjects = {}
+local folderConnections = {}
+local mainConnection = nil
+local currentState = "OFF" -- "OFF", "ORBIT", "GLITCH", "FRONTCIRCLE", "VISUALIZER"
+
+local function preparePhysics(object, state)
+	local parts = object:IsA("BasePart") and {object} or object:GetDescendants()
+	for _, part in ipairs(parts) do
+		if part:IsA("BasePart") then
+			part.Anchored = false
+			part.CanCollide = state
+		end
+	end
+end
+
+local function getTotalPlaybackLoudness()
+	local totalLoudness = 0
+	local descendants = Workspace:GetDescendants()
+	local serviceSounds = SoundService:GetDescendants()
+	for _, snd in ipairs(serviceSounds) do table.insert(descendants, snd) end
+
+	for _, sound in ipairs(descendants) do
+		if sound:IsA("Sound") and sound.IsPlaying then
+			totalLoudness = totalLoudness + sound.PlaybackLoudness
+		end
+	end
+	return totalLoudness
+end
+
+local function trackNewObject(obj)
+	if currentState == "OFF" then return end
+	if obj:IsA("Model") or obj:IsA("BasePart") then
+		for _, data in ipairs(orbitingObjects) do
+			if data.Instance == obj then return end
+		end
+		preparePhysics(obj, false)
+		table.insert(orbitingObjects, {
+			Instance = obj,
+			Phi = math.rad(math.random(0, 360)),    
+			Theta = math.rad(math.random(0, 360)),  
+			SpeedModifier = math.random(85, 115) / 100,
+			CurrentRotation = CFrame.new()
+		})
+	end
+end
+
+local function gatherObjects()
+	local targets = {}
+	local itemsFolder = Workspace:FindFirstChild("Items")
+	if itemsFolder then
+		for _, child in ipairs(itemsFolder:GetChildren()) do
+			if child:IsA("Model") or child:IsA("BasePart") then
+				table.insert(targets, child)
+			end
+		end
+	end
+	return targets
+end
+
+local function startListening()
+	local itemsFolder = Workspace:FindFirstChild("Items")
+	if itemsFolder then
+		local conn = itemsFolder.ChildAdded:Connect(function(child)
+			task.wait()
+			if currentState ~= "OFF" then trackNewObject(child) end
+		end)
+		table.insert(folderConnections, conn)
+	end
+end
+
+local function stopListening()
+	for _, conn in ipairs(folderConnections) do if conn then conn:Disconnect() end end
+	folderConnections = {}
+end
+
+local function updateButtonVisuals()
+	orbitButton.Text = "ORBIT: OFF"
+	orbitButton.BackgroundColor3 = Color3.fromRGB(0, 170, 255)
+	glitchButton.Text = "GLITCH: OFF"
+	glitchButton.BackgroundColor3 = Color3.fromRGB(150, 0, 200)
+	frontCircleButton.Text = "FRONT: OFF"
+	frontCircleButton.BackgroundColor3 = Color3.fromRGB(0, 180, 130)
+	visualizerButton.Text = "VISUAL: OFF"
+	visualizerButton.BackgroundColor3 = Color3.fromRGB(230, 130, 0)
+	launchButton.BackgroundColor3 = Color3.fromRGB(120, 50, 50)
+	launchButton.TextColor3 = Color3.fromRGB(180, 180, 180)
+
+	if currentState == "ORBIT" then
+		orbitButton.Text = "ORBIT: ON"
+		orbitButton.BackgroundColor3 = Color3.fromRGB(46, 204, 113)
+	elseif currentState == "GLITCH" then
+		glitchButton.Text = "GLITCH: ON"
+		glitchButton.BackgroundColor3 = Color3.fromRGB(230, 0, 100)
+	elseif currentState == "FRONTCIRCLE" then
+		frontCircleButton.Text = "FRONT: ON"
+		frontCircleButton.BackgroundColor3 = Color3.fromRGB(46, 204, 113)
+	elseif currentState == "VISUALIZER" then
+		visualizerButton.Text = "VISUAL: ON"
+		visualizerButton.BackgroundColor3 = Color3.fromRGB(46, 204, 113)
+	end
+
+	if currentState ~= "OFF" then
+		launchButton.BackgroundColor3 = Color3.fromRGB(255, 65, 65)
+		launchButton.TextColor3 = Color3.fromRGB(255, 255, 255)
+	end
+end
+
+local function stopEngine()
+	if mainConnection then mainConnection:Disconnect() mainConnection = nil end
+	stopListening()
+	for _, data in ipairs(orbitingObjects) do
+		local obj = data.Instance
+		if obj and obj.Parent then preparePhysics(obj, true) end
+	end
+	currentState = "OFF"
+	orbitingObjects = {}
+	updateButtonVisuals()
+end
+
+local function startEngine(mode)
+	stopEngine()
+	
+	local workspaceCharacter = Workspace:FindFirstChild(player.Name)
+	local torso = workspaceCharacter and (workspaceCharacter:FindFirstChild("Torso") or workspaceCharacter:FindFirstChild("UpperTorso"))
+	if not torso then return end
+	
+	local targets = gatherObjects()
+	if #targets == 0 then return end
+	
+	currentState = mode
+	updateButtonVisuals()
+	
+	for _, obj in ipairs(targets) do
+		preparePhysics(obj, false)
+		table.insert(orbitingObjects, {
+			Instance = obj,
+			Phi = math.rad(math.random(0, 360)),    
+			Theta = math.rad(math.random(0, 360)),  
+			SpeedModifier = math.random(85, 115) / 100,
+			CurrentRotation = CFrame.new()
+		})
+	end
+	
+	startListening()
+	
+	local timeElapsed = 0
+	
+	mainConnection = RunService.Heartbeat:Connect(function(dt)
+		local baseRadius = getLiveRadius()
+		local baseSpeed = getLiveSpeed()
+		local currentRotSpeed = getLiveRotSpeed()
+		local glitchJumpIntensity = getLiveGlitchJump()
+		local glitchRotIntensity = getLiveGlitchRot()
+		
+		timeElapsed = timeElapsed + (dt * baseSpeed)
+		
+		workspaceCharacter = Workspace:FindFirstChild(player.Name)
+		torso = workspaceCharacter and (workspaceCharacter:FindFirstChild("Torso") or workspaceCharacter:FindFirstChild("UpperTorso"))
+		if not torso then return end
+		
+		local centerPos = torso.Position
+		local torsoCFrame = torso.CFrame
+		local loudness = getTotalPlaybackLoudness()
+
+		for index, data in ipairs(orbitingObjects) do
+			local obj = data.Instance
+			if obj and obj.Parent then
+				local finalCFrame = CFrame.new()
+				
+				--------------------------------------------------------
+				-- FRONT CIRCLE MODE (Tight shield loop straight in front)
+				--------------------------------------------------------
+				if currentState == "FRONTCIRCLE" then
+					local count = #orbitingObjects
+					-- Spread objects evenly around a 360-degree radial wheel distribution
+					local spacingAngle = (math.pi * 2) / count
+					local personalAngle = (timeElapsed * data.SpeedModifier) + (index * spacingAngle)
+					
+					-- Local offsets: 3.5 studs straight forward (-Z), X and Y form the circle face
+					local localTargetPos = Vector3.new(
+						baseRadius * math.cos(personalAngle), -- Left/Right
+						baseRadius * math.sin(personalAngle), -- Up/Down centered on chest
+						-3.5                                  -- Forward distance
+					)
+					local worldTargetPos = torsoCFrame:PointToWorldSpace(localTargetPos)
+					
+					-- Continuous dynamic chaotic tumbling
+					local randomAxis = Vector3.new(math.random(-100, 100), math.random(-100, 100), math.random(-100, 100)).Unit
+					local frameRotationAngle = dt * currentRotSpeed * (math.random(50, 150) / 100)
+					data.CurrentRotation = data.CurrentRotation * CFrame.fromAxisAngle(randomAxis, frameRotationAngle)
+					
+					finalCFrame = CFrame.new(worldTargetPos) * data.CurrentRotation
+
+				--------------------------------------------------------
+				-- VISUALIZER MODE
+				--------------------------------------------------------
+				elseif currentState == "VISUALIZER" then
+					local count = #orbitingObjects
+					local totalWidth = baseRadius * 1.5 
+					local spacing = count > 1 and (totalWidth / (count - 1)) or 0
+					local offsetLeftRight = ((index - 1) * spacing) - (totalWidth / 2)
+					local positionRatio = count > 1 and ((index - 1) / (count - 1)) or 0.5
+					local personalBounceHeight = 0
+					
+					if positionRatio < 0.4 then
+						local bassFilter = math.clamp((loudness - 120) / 180, 0, 5)
+						personalBounceHeight = bassFilter * (3 + math.sin(timeElapsed * 2 + index))
+					elseif positionRatio > 0.6 then
+						local trebleFilter = (loudness / 300) 
+						personalBounceHeight = trebleFilter * (1.5 + math.sin(timeElapsed * 15 + index) * 1.2)
+					else
+						personalBounceHeight = (loudness / 280) * (2 + math.cos(timeElapsed * 5 + index))
+					end
+					
+					local localTargetPos = Vector3.new(offsetLeftRight, -1.4 + math.clamp(personalBounceHeight, 0, 15), -4)
+					local worldTargetPos = torsoCFrame:PointToWorldSpace(localTargetPos)
+					
+					local randomAxis = Vector3.new(math.random(-100, 100), math.random(-100, 100), math.random(-100, 100)).Unit
+					local frameRotationAngle = dt * currentRotSpeed * (math.random(50, 150) / 100)
+					data.CurrentRotation = data.CurrentRotation * CFrame.fromAxisAngle(randomAxis, frameRotationAngle)
+					
+					finalCFrame = CFrame.new(worldTargetPos) * data.CurrentRotation
+					
+				--------------------------------------------------------
+				-- STANDARD ORBIT & GLITCH MODE
+				--------------------------------------------------------
+				else
+					local currentAngle = timeElapsed * data.SpeedModifier
+					local currentRadius = baseRadius
+					
+					if currentState == "GLITCH" then
+						local maxJump = math.clamp(glitchJumpIntensity, 0, 35)
+						currentAngle = currentAngle + math.random(-maxJump, maxJump)
+						currentRadius = baseRadius + math.random(-math.floor(maxJump * 0.4), math.floor(maxJump * 0.5))
+					end
+					
+					local x = currentRadius * math.sin(data.Phi + currentAngle) * math.cos(data.Theta)
+					local y = currentRadius * math.sin(data.Phi + currentAngle) * math.sin(data.Theta)
+					local z = currentRadius * math.cos(data.Phi + currentAngle)
+					local targetPos = centerPos + Vector3.new(x, y, z)
+					
+					local randomAxis = Vector3.new(math.random(-100, 100), math.random(-100, 100), math.random(-100, 100)).Unit
+					local rotModifier = (currentState == "GLITCH") and glitchRotIntensity or 1
+					local frameRotationAngle = dt * currentRotSpeed * rotModifier * (math.random(50, 150) / 100)
+					
+					data.CurrentRotation = data.CurrentRotation * CFrame.fromAxisAngle(randomAxis, frameRotationAngle)
+					finalCFrame = CFrame.new(targetPos) * data.CurrentRotation
+				end
+				
+				if obj:IsA("Model") then obj:PivotTo(finalCFrame) elseif obj:IsA("BasePart") then obj.CFrame = finalCFrame end
+			end
+		end
+	end)
+end
+
+local function launchObjects()
+	if currentState == "OFF" then return end
+	if mainConnection then mainConnection:Disconnect() mainConnection = nil end
+	stopListening()
+	currentState = "OFF"
+	updateButtonVisuals()
+	
+	local workspaceCharacter = Workspace:FindFirstChild(player.Name)
+	local head = workspaceCharacter and workspaceCharacter:FindFirstChild("Head")
+	if not head then return end
+	
+	local launchDirection = head.CFrame.LookVector
+	local gatheringPoint = head.Position + (launchDirection * 3)
+	
+	for _, data in ipairs(orbitingObjects) do
+		local obj = data.Instance
+		if obj and obj.Parent then
+			if obj:IsA("Model") then obj:PivotTo(CFrame.new(gatheringPoint)) elseif obj:IsA("BasePart") then obj.CFrame = CFrame.new(gatheringPoint) end
+			local parts = obj:IsA("BasePart") and {obj} or obj:GetDescendants()
+			for _, part in ipairs(parts) do
+				if part:IsA("BasePart") then
+					part.CanCollide = true
+					part.AssemblyLinearVelocity = launchDirection * LAUNCH_SPEED
+				end
+			end
+		end
+	end
+	orbitingObjects = {}
+end
+
+-- Wire up button events
+orbitButton.MouseButton1Click:Connect(function()
+	if currentState == "ORBIT" then stopEngine() else startEngine("ORBIT") end
+end)
+
+glitchButton.MouseButton1Click:Connect(function()
+	if currentState == "GLITCH" then stopEngine() else startEngine("GLITCH") end
+end)
+
+frontCircleButton.MouseButton1Click:Connect(function()
+	if currentState == "FRONTCIRCLE" then stopEngine() else startEngine("FRONTCIRCLE") end
+end)
+
+visualizerButton.MouseButton1Click:Connect(function()
+	if currentState == "VISUALIZER" then stopEngine() else startEngine("VISUALIZER") end
+end)
+
+launchButton.MouseButton1Click:Connect(launchObjects)
